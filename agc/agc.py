@@ -24,7 +24,13 @@ from collections import Counter
 from typing import Iterator, Dict, List
 # https://github.com/briney/nwalign3
 # ftp://ftp.ncbi.nih.gov/blast/matrices/
+import numpy as np
+# Fix pour compatibilité nwalign3 avec numpy >= 1.20
+if not hasattr(np, 'int'):
+    np.int = int
+
 import nwalign3 as nw
+
 
 __author__ = "Your Name"
 __copyright__ = "Universite Paris Diderot"
@@ -83,7 +89,18 @@ def read_fasta(amplicon_file: Path, minseqlen: int) -> Iterator[str]:
     :param minseqlen: (int) Minimum amplicon sequence length
     :return: A generator object that provides the Fasta sequences (str).
     """
-    pass
+    with gzip.open(amplicon_file, "rt") as handle:
+        sequence = ""
+        for line in handle:
+            line = line.strip()
+            if line.startswith(">"):
+                if len(sequence) >= minseqlen:
+                    yield sequence
+                sequence = ""
+            else:
+                sequence += line
+        if len(sequence) >= minseqlen:
+            yield sequence
 
 
 def dereplication_fulllength(amplicon_file: Path, minseqlen: int, mincount: int) -> Iterator[List]:
@@ -94,7 +111,13 @@ def dereplication_fulllength(amplicon_file: Path, minseqlen: int, mincount: int)
     :param mincount: (int) Minimum amplicon count
     :return: A generator object that provides a (list)[sequences, count] of sequence with a count >= mincount and a length >= minseqlen.
     """
-    pass
+    seq_counter = Counter()
+    for seq in read_fasta(amplicon_file, minseqlen):
+        seq_counter[seq] += 1
+
+    for sequence, count in sorted(seq_counter.items(), key=lambda x: x[1], reverse=True):
+        if count >= mincount:
+            yield [sequence, count]
 
 def get_identity(alignment_list: List[str]) -> float:
     """Compute the identity rate between two sequences
@@ -102,7 +125,9 @@ def get_identity(alignment_list: List[str]) -> float:
     :param alignment_list:  (list) A list of aligned sequences in the format ["SE-QUENCE1", "SE-QUENCE2"]
     :return: (float) The rate of identity between the two sequences.
     """
-    pass
+    seq1, seq2 = alignment_list
+    matches = sum(1 for a, b in zip(seq1, seq2) if a == b)
+    return (matches / len(seq1)) * 100
 
 def abundance_greedy_clustering(amplicon_file: Path, minseqlen: int, mincount: int, chunk_size: int, kmer_size: int) -> List:
     """Compute an abundance greedy clustering regarding sequence count and identity.
@@ -115,7 +140,18 @@ def abundance_greedy_clustering(amplicon_file: Path, minseqlen: int, mincount: i
     :param kmer_size: (int) A fournir mais non utilise cette annee
     :return: (list) A list of all the [OTU (str), count (int)] .
     """
-    pass
+    OTU_list = []
+    matrix_path = str(Path(__file__).parent / "MATCH")  # ✅ chemin absolu
+    for seq, count in dereplication_fulllength(amplicon_file, minseqlen, mincount):
+        add_seq = True
+        for otu_seq, otu_count in OTU_list:
+            alignment = nw.global_align(seq, otu_seq, gap_open=-1, gap_extend=-1, matrix=matrix_path)
+            if get_identity(alignment) >= 97.0:  # ✅ seuil corrigé
+                add_seq = False
+                break
+        if add_seq:
+            OTU_list.append([seq, count])
+    return OTU_list
 
 
 def write_OTU(OTU_list: List, output_file: Path) -> None:
@@ -124,7 +160,12 @@ def write_OTU(OTU_list: List, output_file: Path) -> None:
     :param OTU_list: (list) A list of OTU sequences
     :param output_file: (Path) Path to the output file
     """
-    pass
+    with open(output_file, "w") as out:
+        for i, (seq, count) in enumerate(OTU_list, start=1):
+            out.write(f">OTU_{i} occurrence:{count}\n")
+            for j in range(0, len(seq), 80):
+                out.write(seq[j:j+80] + "\n")
+
 
 
 #==============================================================
@@ -137,7 +178,14 @@ def main(): # pragma: no cover
     # Get arguments
     args = get_arguments()
     # Votre programme ici
-
+    OTU_list = abundance_greedy_clustering(
+        args.amplicon_file,
+        args.minseqlen,
+        args.mincount,
+        chunk_size=0,
+        kmer_size=0
+    )
+    write_OTU(OTU_list, args.output_file)
 
 
 if __name__ == '__main__':
